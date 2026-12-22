@@ -1,0 +1,320 @@
+"""VidFlow – Controller (verbindet UI, Analyse und Pipeline-Worker)."""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+from typing import Dict, List, Optional
+
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QColor
+from PySide6.QtWidgets import (
+    QApplication,
+    QFileDialog,
+    QHBoxLayout,
+    QLabel,
+    QListWidgetItem,
+    QMainWindow,
+    QMessageBox,
+    QTableWidgetItem,
+    QWidget,
+)
+
+from analyzer import VideoItem
+from config import (
+    STEP_LABELS,
+    PipelineStep,
+    TempSettings,
+    default_pipeline_steps,
+    find_tools,
+    format_bytes,
+)
+from ui_main import Ui_VidFlowWindow
+from ui_theme import DARK_QSS, make_badge
+from workers import AnalyzeWorker, PipelineWorker
+
+
+class VidFlowWindow(QMainWindow):
+    def __init__(self) -> None:
+        super().__init__()
+        self.ui = Ui_VidFlowWindow()
+        self.ui.setup_ui(self)
+
+        self.tools: Dict[str, Optional[str]] = find_tools()
+        self.items: List[VideoItem] = []
+        self.steps: List[PipelineStep] = default_pipeline_steps()
+        self.analyze_worker: Optional[AnalyzeWorker] = None
+        self.pipeline_worker: Optional[PipelineWorker] = None
+
+        self._connect_signals()
+        self._refresh_step_list()
+        self._refresh_tool_status()
+
+    def _connect_signals(self) -> None:
+        u = self.ui
+        u.btn_add_files.clicked.connect(self._on_add_files)
+        u.btn_clear.clicked.connect(self._on_clear_items)
+        u.table.currentCellChanged.connect(self._on_table_row_changed)
+        u.step_list.currentRowChanged.connect(self._on_step_selected)
+        u.step_list.itemChanged.connect(self._on_step_check_changed)
+        u.btn_up.clicked.connect(lambda: self._move_step(-1))
+        u.btn_down.clicked.connect(lambda: self._move_step(1))
+        u.cmb_preset.currentIndexChanged.connect(self._on_preset_changed)
+        u.chk_use_prev.toggled.connect(self._on_use_prev_toggled)
+        u.btn_run.clicked.connect(self._on_start_pipeline)
+
+    # ---- Diagnose-Update ----
+
+    def _on_table_row_changed(self, current_row: int, *_: int) -> None:
+        layout = self.ui.diag_layout
+        while layout.count():
+            child = layout.takeAt(0)
+            if child.widget():
+                child.widget().deleteLater()
+
+        if current_row < 0 or current_row >= len(self.items):
+            lbl = QLabel("Datei auswählen, um MediaInfo-Diagnose und Workflow-Empfehlung zu sehen.")
+            lbl.setStyleSheet("color: #8b949e;")
+            layout.addWidget(lbl)
+            return
+
+        item = self.items[current_row]
+        if not item.diagnosis:
+            lbl = QLabel(f"{item.path.name} – Keine Diagnose-Details vorhanden.")
+            lbl.setStyleSheet("color: #8b949e;")
+            layout.addWidget(lbl)
+            return
+
+        for line in item.diagnosis:
+            row_w = QWidget()
+            rl = QHBoxLayout(row_w)
+            rl.setContentsMargins(0, 0, 0, 0)
+            left = QLabel(line.left_text)
+            left.setStyleSheet(f"color: {line.left_color}; font-weight: 600;")
+            right = QLabel(line.right_text)
+            right.setStyleSheet(f"color: {line.right_color};")
+            rl.addWidget(left)
+            rl.addSpacing(12)
+            rl.addWidget(right, 1)
+            layout.addWidget(row_w)
+
+    # ---- Hilfsmethoden & Synchronisation ----
+
+    def _refresh_tool_status(self) -> None:
+        ok = sum(1 for v in self.tools.values() if v)
+        self.ui.lbl_tools.setText(f"Tools: {ok}/{len(self.tools)}")
+
+    def _refresh_step_list(self) -> None:
+        sl = self.ui.step_list
+        sl.blockSignals(True)
+        sl.clear()
+        for step in self.steps:
+            it = QListWidgetItem(STEP_LABELS[step.step_id])
+            it.setFlags(
+                it.flags()
+                | Qt.ItemFlag.ItemIsUserCheckable
+                | Qt.ItemFlag.ItemIsSelectable
+                | Qt.ItemFlag.ItemIsEnabled
+            )
+            it.setCheckState(Qt.CheckState.Checked if step.enabled else Qt.CheckState.Unchecked)
+            sl.addItem(it)
+        sl.blockSignals(False)
+        if self.steps:
+            sl.setCurrentRow(0)
+
+    def _save_current_panel_to_step(self, step: PipelineStep) -> None:
+        u = self.ui
+        step.use_previous_output = u.chk_use_prev.isChecked()
+        if step.step_id == "extract_metadata":
+            mode_map = {0: "none", 1: "2", 2: "3"}
+            step.params.update({
+                "extract_dv": u.ext_dv.isChecked(),
+                "extract_hdr10plus": u.ext_h10p.isChecked(),
+                "dv_convert_mode": mode_map.get(u.ext_dv_mode.currentIndex(), "none"),
+                "crop_enabled": u.ext_crop_en.isChecked(),
+                "crop_value": u.ext_crop_val.text().strip(),
+                "output_dir": u.ext_out_dir.text().strip(),
+            })
+        elif step.step_id == "nvenc_encode":
+            step.params.update({
+                "codec": u.nv_codec.currentText(),
+                "quality_preset": u.nv_preset.currentText(),
+                "cqp_or_qvbr": u.nv_qvbr.text().strip(),
+                "output_suffix": u.nv_suffix.text().strip(),
+                "extra_args": u.nv_extra.text().strip(),
+                "pass_dv_rpu": u.nv_pass_dv.isChecked(),
+                "pass_hdr10plus": u.nv_pass_h10p.isChecked(),
+            })
+        elif step.step_id == "inject_metadata":
+            step.params.update({
+                "inject_dv": u.inj_dv.isChecked(),
+                "inject_hdr10plus": u.inj_h10p.isChecked(),
+                "rpu_path": u.inj_rpu_path.text().strip(),
+                "hdr10plus_json_path": u.inj_json_path.text().strip(),
+                "target_video_path": u.inj_target_path.text().strip(),
+                "remux_to_mkv": u.inj_remux.isChecked(),
+            })
+        elif step.step_id == "hdr10plus_to_dv_existing":
+            step.params.update({
+                "target_existing_file": u.h10p_target.text().strip(),
+                "create_backup": u.h10p_backup.isChecked(),
+            })
+
+    def _on_step_selected(self, row: int) -> None:
+        if row < 0 or row >= len(self.steps):
+            return
+        step = self.steps[row]
+        self.ui.chk_use_prev.blockSignals(True)
+        self.ui.chk_use_prev.setChecked(step.use_previous_output)
+        self.ui.chk_use_prev.blockSignals(False)
+
+        index_map = {
+            "extract_metadata": 0,
+            "nvenc_encode": 1,
+            "inject_metadata": 2,
+            "hdr10plus_to_dv_existing": 3,
+        }
+        self.ui.options_stack.setCurrentIndex(index_map[step.step_id])
+
+    def _on_step_check_changed(self, item: QListWidgetItem) -> None:
+        row = self.ui.step_list.row(item)
+        if 0 <= row < len(self.steps):
+            self.steps[row].enabled = item.checkState() == Qt.CheckState.Checked
+
+    def _on_use_prev_toggled(self, checked: bool) -> None:
+        row = self.ui.step_list.currentRow()
+        if 0 <= row < len(self.steps):
+            self.steps[row].use_previous_output = checked
+
+    def _move_step(self, delta: int) -> None:
+        row = self.ui.step_list.currentRow()
+        new_row = row + delta
+        if row < 0 or new_row < 0 or new_row >= len(self.steps):
+            return
+        self.steps[row], self.steps[new_row] = self.steps[new_row], self.steps[row]
+        self._refresh_step_list()
+        self.ui.step_list.setCurrentRow(new_row)
+
+    def _on_preset_changed(self, idx: int) -> None:
+        if idx == 0:
+            return
+        active_map = {
+            1: {"extract_metadata"},
+            2: {"nvenc_encode"},
+            3: {"inject_metadata"},
+            4: {"hdr10plus_to_dv_existing"},
+            5: {"extract_metadata", "nvenc_encode", "inject_metadata"},
+        }
+        wanted = active_map.get(idx, set())
+        for s in self.steps:
+            s.enabled = s.step_id in wanted
+        self._refresh_step_list()
+
+    def _on_add_files(self) -> None:
+        files, _ = QFileDialog.getOpenFileNames(
+            self,
+            "Videodateien auswählen",
+            "",
+            "Video (*.mkv *.mp4 *.hevc *.h265);;Alle Dateien (*.*)",
+        )
+        if not files:
+            return
+        paths = [Path(f) for f in files]
+        self.analyze_worker = AnalyzeWorker(paths, self.tools.get("mediainfo"))
+        self.analyze_worker.item_analyzed.connect(self._on_item_analyzed)
+        self.analyze_worker.start()
+
+    def _on_item_analyzed(self, item: VideoItem) -> None:
+        self.items.append(item)
+        tbl = self.ui.table
+        row = tbl.rowCount()
+        tbl.insertRow(row)
+
+        chk = QTableWidgetItem()
+        chk.setFlags(chk.flags() | Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled)
+        chk.setCheckState(Qt.CheckState.Checked if item.checked else Qt.CheckState.Unchecked)
+        tbl.setItem(row, 0, chk)
+        tbl.setItem(row, 1, QTableWidgetItem(item.path.name))
+        tbl.setItem(row, 2, QTableWidgetItem(format_bytes(item.size_bytes)))
+
+        badge_txt, badge_fg, badge_bg = item.dv_badge
+        tbl.setCellWidget(row, 3, make_badge(badge_txt, badge_fg, badge_bg))
+
+        status_item = QTableWidgetItem(item.status_text)
+        status_item.setForeground(QColor(item.status_color))
+        tbl.setItem(row, 4, status_item)
+        tbl.setRowHeight(row, 34)
+
+        if row == 0:
+            tbl.selectRow(0)
+
+    def _on_clear_items(self) -> None:
+        self.items.clear()
+        self.ui.table.setRowCount(0)
+        self._on_table_row_changed(-1)
+
+    def _on_start_pipeline(self) -> None:
+        cur_row = self.ui.step_list.currentRow()
+        if 0 <= cur_row < len(self.steps):
+            self._save_current_panel_to_step(self.steps[cur_row])
+
+        if not any(s.enabled for s in self.steps):
+            QMessageBox.warning(
+                self,
+                "Kein Workflow aktiv",
+                "Bitte mindestens einen Baustein in der Pipeline aktivieren.",
+            )
+            return
+
+        jobs: List[tuple[int, VideoItem]] = []
+        for row, item in enumerate(self.items):
+            cell = self.ui.table.item(row, 0)
+            if cell and cell.checkState() == Qt.CheckState.Checked:
+                jobs.append((row, item))
+
+        if not jobs:
+            QMessageBox.warning(
+                self,
+                "Keine Dateien",
+                "Bitte mindestens eine Datei hinzufügen und anhaken.",
+            )
+            return
+
+        temp_settings = TempSettings(
+            mode="tmp_dir" if self.ui.cmb_temp_mode.currentIndex() == 1 else "source_subdir",
+            keep_temp_on_error=self.ui.chk_keep_temp_err.isChecked(),
+        )
+
+        self.ui.btn_run.setEnabled(False)
+        self.ui.progress.setValue(0)
+        self.pipeline_worker = PipelineWorker(jobs, self.steps, self.tools, temp_settings)
+        self.pipeline_worker.log_line.connect(self.ui.log_view.appendPlainText)
+        self.pipeline_worker.item_progress.connect(self._on_item_progress)
+        self.pipeline_worker.item_finished.connect(self._on_item_finished)
+        self.pipeline_worker.all_finished.connect(lambda: self.ui.btn_run.setEnabled(True))
+        self.pipeline_worker.start()
+
+    def _on_item_progress(self, row: int, text: str, pct: int) -> None:
+        self.ui.progress.setValue(pct)
+        if 0 <= row < self.ui.table.rowCount():
+            self.ui.table.item(row, 4).setText(text)
+
+    def _on_item_finished(self, row: int, ok: bool, msg: str) -> None:
+        if 0 <= row < self.ui.table.rowCount():
+            it = self.ui.table.item(row, 4)
+            it.setText("Fertig" if ok else "Fehler")
+            it.setForeground(QColor("#3fb950" if ok else "#f85149"))
+            it.setToolTip(msg)
+
+
+def main() -> None:
+    app = QApplication(sys.argv)
+    app.setStyleSheet(DARK_QSS)
+    win = VidFlowWindow()
+    win.show()
+    sys.exit(app.exec())
+
+
+if __name__ == "__main__":
+    main()
+
