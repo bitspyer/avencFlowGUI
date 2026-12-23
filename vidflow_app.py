@@ -6,8 +6,8 @@ import sys
 from pathlib import Path
 from typing import Dict, List, Optional
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor
+from PySide6.QtCore import QEvent, QObject, Qt
+from PySide6.QtGui import QColor, QDragEnterEvent, QDropEvent, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
     QFileDialog,
@@ -33,6 +33,8 @@ from ui_main import Ui_VidFlowWindow
 from ui_theme import DARK_QSS, make_badge
 from workers import AnalyzeWorker, PipelineWorker
 
+SUPPORTED_EXTENSIONS = {".mkv", ".mp4", ".hevc", ".h265", ".m2ts", ".ts", ".mov"}
+
 
 class VidFlowWindow(QMainWindow):
     def __init__(self) -> None:
@@ -42,17 +44,21 @@ class VidFlowWindow(QMainWindow):
 
         self.tools: Dict[str, Optional[str]] = find_tools()
         self.items: List[VideoItem] = []
+        self._known_paths: set[Path] = set()
         self.steps: List[PipelineStep] = default_pipeline_steps()
-        self.analyze_worker: Optional[AnalyzeWorker] = None
+        self._analyze_workers: List[AnalyzeWorker] = []
         self.pipeline_worker: Optional[PipelineWorker] = None
 
         self._connect_signals()
+        self._setup_drag_and_drop()
         self._refresh_step_list()
         self._refresh_tool_status()
 
     def _connect_signals(self) -> None:
         u = self.ui
         u.btn_add_files.clicked.connect(self._on_add_files)
+        if hasattr(u, "btn_remove"):
+            u.btn_remove.clicked.connect(self._on_remove_selected)
         u.btn_clear.clicked.connect(self._on_clear_items)
         u.table.currentCellChanged.connect(self._on_table_row_changed)
         u.step_list.currentRowChanged.connect(self._on_step_selected)
@@ -62,6 +68,109 @@ class VidFlowWindow(QMainWindow):
         u.cmb_preset.currentIndexChanged.connect(self._on_preset_changed)
         u.chk_use_prev.toggled.connect(self._on_use_prev_toggled)
         u.btn_run.clicked.connect(self._on_start_pipeline)
+
+        QShortcut(
+            QKeySequence(Qt.Key.Key_Delete),
+            u.table,
+            activated=self._on_remove_selected,
+        )
+
+    # ---- Drag & Drop ----
+
+    def _setup_drag_and_drop(self) -> None:
+        self.setAcceptDrops(True)
+        vp = self.ui.table.viewport()
+        vp.setAcceptDrops(True)
+        vp.installEventFilter(self)
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        if watched is self.ui.table.viewport():
+            et = event.type()
+            if et == QEvent.Type.DragEnter:
+                self._handle_drag_enter(event)  # type: ignore[arg-type]
+                return True
+            if et == QEvent.Type.DragMove:
+                event.acceptProposedAction()
+                return True
+            if et == QEvent.Type.DragLeave:
+                self._set_drop_highlight(False)
+                return True
+            if et == QEvent.Type.Drop:
+                self._handle_drop(event)  # type: ignore[arg-type]
+                return True
+        return super().eventFilter(watched, event)
+
+    def _set_drop_highlight(self, active: bool) -> None:
+        tbl = self.ui.table
+        tbl.setProperty("dragActive", active)
+        tbl.style().unpolish(tbl)
+        tbl.style().polish(tbl)
+
+    def _extract_dropped_paths(self, event: QDragEnterEvent | QDropEvent) -> List[Path]:
+        mime = event.mimeData()
+        if not mime or not mime.hasUrls():
+            return []
+
+        collected: List[Path] = []
+        for url in mime.urls():
+            if not url.isLocalFile():
+                continue
+            p = Path(url.toLocalFile()).resolve()
+            if p.is_file() and p.suffix.lower() in SUPPORTED_EXTENSIONS:
+                collected.append(p)
+            elif p.is_dir():
+                for child in sorted(p.rglob("*")):
+                    if child.is_file() and child.suffix.lower() in SUPPORTED_EXTENSIONS:
+                        collected.append(child.resolve())
+        return collected
+
+    def _handle_drag_enter(self, event: QDragEnterEvent) -> None:
+        if self._extract_dropped_paths(event):
+            event.acceptProposedAction()
+            self._set_drop_highlight(True)
+        else:
+            event.ignore()
+
+    def _handle_drop(self, event: QDropEvent) -> None:
+        self._set_drop_highlight(False)
+        paths = self._extract_dropped_paths(event)
+        if not paths:
+            event.ignore()
+            return
+        event.acceptProposedAction()
+        self._enqueue_paths(paths)
+
+    def _enqueue_paths(self, paths: List[Path]) -> None:
+        new_paths: List[Path] = []
+        skipped_duplicates = 0
+
+        for p in paths:
+            rp = p.resolve()
+            if not rp.is_file():
+                continue
+            if rp in self._known_paths:
+                skipped_duplicates += 1
+                continue
+            self._known_paths.add(rp)
+            new_paths.append(rp)
+
+        if skipped_duplicates:
+            self.ui.log_view.appendPlainText(
+                f"Hinweis: {skipped_duplicates} bereits vorhandene Datei(en) übersprungen."
+            )
+
+        if not new_paths:
+            return
+
+        worker = AnalyzeWorker(new_paths, self.tools.get("mediainfo"))
+        worker.item_analyzed.connect(self._on_item_analyzed)
+        worker.finished_all.connect(lambda w=worker: self._cleanup_analyze_worker(w))
+        self._analyze_workers.append(worker)
+        worker.start()
+
+    def _cleanup_analyze_worker(self, worker: AnalyzeWorker) -> None:
+        if worker in self._analyze_workers:
+            self._analyze_workers.remove(worker)
 
     # ---- Diagnose-Update ----
 
@@ -215,14 +324,10 @@ class VidFlowWindow(QMainWindow):
             self,
             "Videodateien auswählen",
             "",
-            "Video (*.mkv *.mp4 *.hevc *.h265);;Alle Dateien (*.*)",
+            "Video (*.mkv *.mp4 *.hevc *.h265 *.m2ts *.ts *.mov);;Alle Dateien (*.*)",
         )
-        if not files:
-            return
-        paths = [Path(f) for f in files]
-        self.analyze_worker = AnalyzeWorker(paths, self.tools.get("mediainfo"))
-        self.analyze_worker.item_analyzed.connect(self._on_item_analyzed)
-        self.analyze_worker.start()
+        if files:
+            self._enqueue_paths([Path(f) for f in files])
 
     def _on_item_analyzed(self, item: VideoItem) -> None:
         self.items.append(item)
@@ -248,8 +353,18 @@ class VidFlowWindow(QMainWindow):
         if row == 0:
             tbl.selectRow(0)
 
+    def _on_remove_selected(self) -> None:
+        rows = sorted({idx.row() for idx in self.ui.table.selectedIndexes()}, reverse=True)
+        for r in rows:
+            if 0 <= r < len(self.items):
+                removed = self.items.pop(r)
+                self._known_paths.discard(removed.path.resolve())
+                self.ui.table.removeRow(r)
+        self._on_table_row_changed(self.ui.table.currentRow())
+
     def _on_clear_items(self) -> None:
         self.items.clear()
+        self._known_paths.clear()
         self.ui.table.setRowCount(0)
         self._on_table_row_changed(-1)
 
@@ -317,4 +432,3 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-

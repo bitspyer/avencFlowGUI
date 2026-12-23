@@ -52,6 +52,8 @@ class Ui_VidFlowWindow:
 
         self.btn_add_files = QPushButton("+ Dateien hinzufügen…")
         self.btn_clear = QPushButton("Liste leeren")
+        self.btn_remove = QPushButton("Auswahl entfernen")
+
         self.lbl_tools = QLabel()
         self.lbl_tools.setObjectName("ToolPill")
 
@@ -59,6 +61,7 @@ class Ui_VidFlowWindow:
         top_bar.addWidget(sub_lbl)
         top_bar.addSpacing(20)
         top_bar.addWidget(self.btn_add_files)
+        top_bar.addWidget(self.btn_remove)
         top_bar.addWidget(self.btn_clear)
         top_bar.addStretch()
         top_bar.addWidget(self.lbl_tools)
@@ -84,6 +87,9 @@ class Ui_VidFlowWindow:
         self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.table.setAlternatingRowColors(False)
         self.table.verticalHeader().setVisible(False)
+        self.table.setAcceptDrops(True)
+        self.table.setDragDropMode(QTableWidget.DragDropMode.DropOnly)
+        self.table.setDropIndicatorShown(True)
         top_layout.addWidget(self.table, 1)
 
         self.diag_card = QFrame()

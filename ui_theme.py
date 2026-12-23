@@ -135,6 +135,10 @@ QPlainTextEdit {
     font-family: "Consolas", "JetBrains Mono", "Fira Code", monospace;
     font-size: 12px;
 }
+QTableWidget[dragActive="true"] {
+    border: 2px dashed #58a6ff;
+    background-color: #0f1e30;
+}
 """
 
 
