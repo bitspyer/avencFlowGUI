@@ -81,16 +81,20 @@ class Ui_VidFlowWindow:
         self.table.setHorizontalHeaderLabels(["Aktiv", "Datei", "Größe", "HDR / DV Format", "Status"])
 
         header_view = self.table.horizontalHeader()
-        for col in range(self.table.columnCount()):
-            header_view.setSectionResizeMode(col, QHeaderView.ResizeMode.Interactive)
-        header_view.setStretchLastSection(True)
+        header_view.setStretchLastSection(False)
         header_view.setMinimumSectionSize(52)
 
-        self.table.setColumnWidth(0, 62)   # Aktiv
+        header_view.setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
+        header_view.setSectionResizeMode(1, QHeaderView.ResizeMode.Interactive)
+        header_view.setSectionResizeMode(2, QHeaderView.ResizeMode.Fixed)
+        header_view.setSectionResizeMode(3, QHeaderView.ResizeMode.Interactive)
+        header_view.setSectionResizeMode(4, QHeaderView.ResizeMode.Interactive)
+
+        self.table.setColumnWidth(0, 62)   # Aktiv (fix)
         self.table.setColumnWidth(1, 420)  # Datei
-        self.table.setColumnWidth(2, 110)  # Größe
-        self.table.setColumnWidth(3, 240)  # HDR / DV Format
-        self.table.setColumnWidth(4, 170)  # Status
+        self.table.setColumnWidth(2, 110)  # Größe (fix)
+        self.table.setColumnWidth(3, 210)  # HDR / DV Format
+        self.table.setColumnWidth(4, 150)  # Status
 
         self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.table.setAlternatingRowColors(False)
