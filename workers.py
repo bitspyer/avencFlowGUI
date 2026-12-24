@@ -8,7 +8,7 @@ from typing import Dict, List, Optional
 from PySide6.QtCore import QThread, Signal
 
 from analyzer import VideoItem, analyze_file
-from config import PipelineStep, TempSettings
+from config import AppSettings, PipelineStep, TempSettings
 from workflows import execute_pipeline
 
 
@@ -40,12 +40,14 @@ class PipelineWorker(QThread):
         steps: List[PipelineStep],
         tools: Dict[str, Optional[str]],
         temp_settings: TempSettings,
+        app_settings: Optional[AppSettings] = None,
     ) -> None:
         super().__init__()
         self.jobs = jobs
         self.steps = steps
         self.tools = tools
         self.temp_settings = temp_settings
+        self.app_settings = app_settings or AppSettings()
 
     def run(self) -> None:
         for row, item in self.jobs:
@@ -58,10 +60,10 @@ class PipelineWorker(QThread):
                     temp_settings=self.temp_settings,
                     log=self.log_line.emit,
                     progress=lambda txt, pct, r=row: self.item_progress.emit(r, txt, pct),
+                    app_settings=self.app_settings,
                 )
                 self.item_finished.emit(row, True, f"Fertig → {out_path.name}")
             except Exception as exc:
                 self.log_line.emit(f"FEHLER: {exc}")
                 self.item_finished.emit(row, False, str(exc))
         self.all_finished.emit()
-

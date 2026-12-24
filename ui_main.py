@@ -51,9 +51,9 @@ class Ui_VidFlowWindow:
         sub_lbl.setStyleSheet("color: #8b949e; margin-left: 6px;")
 
         self.btn_add_files = QPushButton("+ Dateien hinzufügen…")
-        self.btn_clear = QPushButton("Liste leeren")
         self.btn_remove = QPushButton("Auswahl entfernen")
-
+        self.btn_clear = QPushButton("Liste leeren")
+        self.btn_settings = QPushButton("Einstellungen")
         self.lbl_tools = QLabel()
         self.lbl_tools.setObjectName("ToolPill")
 
@@ -63,6 +63,7 @@ class Ui_VidFlowWindow:
         top_bar.addWidget(self.btn_add_files)
         top_bar.addWidget(self.btn_remove)
         top_bar.addWidget(self.btn_clear)
+        top_bar.addWidget(self.btn_settings)
         top_bar.addStretch()
         top_bar.addWidget(self.lbl_tools)
         main_layout.addWidget(header)
@@ -79,11 +80,19 @@ class Ui_VidFlowWindow:
 
         self.table = QTableWidget(0, 5)
         self.table.setHorizontalHeaderLabels(["Aktiv", "Datei", "Größe", "HDR / DV Format", "Status"])
-        self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
-        self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-        self.table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
-        self.table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
-        self.table.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
+
+        header_view = self.table.horizontalHeader()
+        for col in range(self.table.columnCount()):
+            header_view.setSectionResizeMode(col, QHeaderView.ResizeMode.Interactive)
+        header_view.setStretchLastSection(True)
+        header_view.setMinimumSectionSize(52)
+
+        self.table.setColumnWidth(0, 62)   # Aktiv
+        self.table.setColumnWidth(1, 420)  # Datei
+        self.table.setColumnWidth(2, 110)  # Größe
+        self.table.setColumnWidth(3, 240)  # HDR / DV Format
+        self.table.setColumnWidth(4, 170)  # Status
+
         self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.table.setAlternatingRowColors(False)
         self.table.verticalHeader().setVisible(False)
@@ -210,11 +219,8 @@ class Ui_VidFlowWindow:
     def _build_nvenc_panel(self) -> None:
         box = QGroupBox("Optionen: NVEncC Transcode")
         form = QFormLayout(box)
-        self.nv_codec = QComboBox()
-        self.nv_codec.addItems(["hevc", "av1"])
-        self.nv_preset = QComboBox()
-        self.nv_preset.addItems(["hq", "quality", "default", "performance"])
-        self.nv_qvbr = QLineEdit("20")
+        self.nv_opt_hint = QLabel("Codec, Preset & QVBR: über Einstellungen → NVEncC Option File")
+        self.nv_opt_hint.setStyleSheet("color: #8b949e;")
         self.nv_suffix = QLineEdit("_nvenc")
         self.nv_extra = QLineEdit()
         self.nv_extra.setPlaceholderText("Optionale Zusatz-Flags für NVEncC")
@@ -222,9 +228,7 @@ class Ui_VidFlowWindow:
         self.nv_pass_dv.setChecked(True)
         self.nv_pass_h10p = QCheckBox("Vorheriges HDR10+ JSON aus Pipeline übergeben")
         self.nv_pass_h10p.setChecked(True)
-        form.addRow("Codec:", self.nv_codec)
-        form.addRow("Preset:", self.nv_preset)
-        form.addRow("QVBR:", self.nv_qvbr)
+        form.addRow("Profil / Flags:", self.nv_opt_hint)
         form.addRow("Ausgabe-Suffix:", self.nv_suffix)
         form.addRow("Extra-Args:", self.nv_extra)
         form.addRow(self.nv_pass_dv)
@@ -263,4 +267,3 @@ class Ui_VidFlowWindow:
         form.addRow("Bestehende Zieldatei:", self.h10p_target)
         form.addRow(self.h10p_backup)
         self.options_stack.addWidget(box)
-

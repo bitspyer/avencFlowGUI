@@ -22,13 +22,18 @@ from PySide6.QtWidgets import (
 
 from analyzer import VideoItem
 from config import (
+    REQUIRED_TOOLS,
     STEP_LABELS,
+    AppSettings,
     PipelineStep,
     TempSettings,
     default_pipeline_steps,
     find_tools,
     format_bytes,
+    load_app_settings,
+    save_app_settings,
 )
+from settings_dialog import SettingsDialog
 from ui_main import Ui_VidFlowWindow
 from ui_theme import DARK_QSS, make_badge
 from workers import AnalyzeWorker, PipelineWorker
@@ -42,6 +47,7 @@ class VidFlowWindow(QMainWindow):
         self.ui = Ui_VidFlowWindow()
         self.ui.setup_ui(self)
 
+        self.app_settings: AppSettings = load_app_settings()
         self.tools: Dict[str, Optional[str]] = find_tools()
         self.items: List[VideoItem] = []
         self._known_paths: set[Path] = set()
@@ -57,9 +63,9 @@ class VidFlowWindow(QMainWindow):
     def _connect_signals(self) -> None:
         u = self.ui
         u.btn_add_files.clicked.connect(self._on_add_files)
-        if hasattr(u, "btn_remove"):
-            u.btn_remove.clicked.connect(self._on_remove_selected)
+        u.btn_remove.clicked.connect(self._on_remove_selected)
         u.btn_clear.clicked.connect(self._on_clear_items)
+        u.btn_settings.clicked.connect(self._on_open_settings)
         u.table.currentCellChanged.connect(self._on_table_row_changed)
         u.step_list.currentRowChanged.connect(self._on_step_selected)
         u.step_list.itemChanged.connect(self._on_step_check_changed)
@@ -74,6 +80,15 @@ class VidFlowWindow(QMainWindow):
             u.table,
             activated=self._on_remove_selected,
         )
+
+    # ---- Einstellungen ----
+
+    def _on_open_settings(self) -> None:
+        dlg = SettingsDialog(self.app_settings, self)
+        if dlg.exec() == SettingsDialog.DialogCode.Accepted:
+            self.app_settings = dlg.get_settings()
+            save_app_settings(self.app_settings)
+            self.ui.log_view.appendPlainText("Einstellungen gespeichert.")
 
     # ---- Drag & Drop ----
 
@@ -210,8 +225,34 @@ class VidFlowWindow(QMainWindow):
     # ---- Hilfsmethoden & Synchronisation ----
 
     def _refresh_tool_status(self) -> None:
-        ok = sum(1 for v in self.tools.values() if v)
-        self.ui.lbl_tools.setText(f"Tools: {ok}/{len(self.tools)}")
+        total = len(REQUIRED_TOOLS)
+        present_lines: List[str] = []
+        missing_lines: List[str] = []
+        ok_count = 0
+
+        for name in REQUIRED_TOOLS:
+            path = self.tools.get(name)
+            if path:
+                ok_count += 1
+                present_lines.append(f"  ✓ {name} ({path})")
+            else:
+                missing_lines.append(f"  ✗ {name} (nicht gefunden)")
+
+        all_ok = total > 0 and ok_count == total
+        lbl = self.ui.lbl_tools
+        lbl.setText(f"Tools: {ok_count}/{total}")
+        lbl.setProperty("allOk", all_ok)
+        lbl.style().unpolish(lbl)
+        lbl.style().polish(lbl)
+
+        tooltip_parts = ["CLI-Helper / Tools:"]
+        if present_lines:
+            tooltip_parts.append("Vorhanden:")
+            tooltip_parts.extend(present_lines)
+        if missing_lines:
+            tooltip_parts.append("Fehlend:")
+            tooltip_parts.extend(missing_lines)
+        lbl.setToolTip("\n".join(tooltip_parts))
 
     def _refresh_step_list(self) -> None:
         sl = self.ui.step_list
@@ -246,9 +287,6 @@ class VidFlowWindow(QMainWindow):
             })
         elif step.step_id == "nvenc_encode":
             step.params.update({
-                "codec": u.nv_codec.currentText(),
-                "quality_preset": u.nv_preset.currentText(),
-                "cqp_or_qvbr": u.nv_qvbr.text().strip(),
                 "output_suffix": u.nv_suffix.text().strip(),
                 "extra_args": u.nv_extra.text().strip(),
                 "pass_dv_rpu": u.nv_pass_dv.isChecked(),
@@ -320,10 +358,11 @@ class VidFlowWindow(QMainWindow):
         self._refresh_step_list()
 
     def _on_add_files(self) -> None:
+        start_dir = self.app_settings.default_input_dir
         files, _ = QFileDialog.getOpenFileNames(
             self,
             "Videodateien auswählen",
-            "",
+            start_dir,
             "Video (*.mkv *.mp4 *.hevc *.h265 *.m2ts *.ts *.mov);;Alle Dateien (*.*)",
         )
         if files:
@@ -402,7 +441,13 @@ class VidFlowWindow(QMainWindow):
 
         self.ui.btn_run.setEnabled(False)
         self.ui.progress.setValue(0)
-        self.pipeline_worker = PipelineWorker(jobs, self.steps, self.tools, temp_settings)
+        self.pipeline_worker = PipelineWorker(
+            jobs,
+            self.steps,
+            self.tools,
+            temp_settings,
+            self.app_settings,
+        )
         self.pipeline_worker.log_line.connect(self.ui.log_view.appendPlainText)
         self.pipeline_worker.item_progress.connect(self._on_item_progress)
         self.pipeline_worker.item_finished.connect(self._on_item_finished)

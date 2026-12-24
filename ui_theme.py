@@ -31,6 +31,11 @@ QLabel#ToolPill {
     font-size: 12px;
     font-weight: 600;
 }
+QLabel#ToolPill[allOk="true"] {
+    background-color: #0e2416;
+    color: #3fb950;
+    border: 1px solid #2ea043;
+}
 QGroupBox {
     background-color: #161b22;
     border: 1px solid #30363d;
@@ -53,6 +58,10 @@ QTableWidget, QListWidget, QPlainTextEdit {
     gridline-color: #21262d;
     selection-background-color: #1f6feb;
     selection-color: #ffffff;
+}
+QTableWidget[dragActive="true"] {
+    border: 2px dashed #58a6ff;
+    background-color: #0f1e30;
 }
 QHeaderView::section {
     background-color: #161b22;
@@ -135,10 +144,6 @@ QPlainTextEdit {
     font-family: "Consolas", "JetBrains Mono", "Fira Code", monospace;
     font-size: 12px;
 }
-QTableWidget[dragActive="true"] {
-    border: 2px dashed #58a6ff;
-    background-color: #0f1e30;
-}
 """
 
 
@@ -152,4 +157,3 @@ def make_badge(text: str, fg_color: str, bg_color: str) -> QLabel:
         f"padding: 2px 10px; margin: 3px 6px; font-weight: 600; font-size: 12px;"
     )
     return lbl
-

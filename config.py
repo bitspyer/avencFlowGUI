@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -17,6 +18,8 @@ REQUIRED_TOOLS = (
     "nvencc",
     "ffmpeg",
 )
+
+SETTINGS_FILE = Path.home() / ".config" / "vidflow" / "settings.json"
 
 
 def find_tools() -> Dict[str, Optional[str]]:
@@ -49,6 +52,43 @@ def format_bytes(num_bytes: int) -> str:
             return f"{val:.1f} {unit}"
         val /= 1024.0
     return f"{val:.1f} PB"
+
+
+@dataclass
+class AppSettings:
+    """Globale Benutzer-Einstellungen für VidFlow."""
+
+    default_input_dir: str = ""
+    default_output_dir: str = ""
+    nvencc_options_file: str = ""
+
+
+def load_app_settings(path: Path = SETTINGS_FILE) -> AppSettings:
+    """Lädt gespeicherte Einstellungen oder liefert Defaults."""
+    if not path.exists():
+        return AppSettings()
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return AppSettings()
+        return AppSettings(
+            default_input_dir=str(data.get("default_input_dir", "") or ""),
+            default_output_dir=str(data.get("default_output_dir", "") or ""),
+            nvencc_options_file=str(data.get("nvencc_options_file", "") or ""),
+        )
+    except Exception:
+        return AppSettings()
+
+
+def save_app_settings(settings: AppSettings, path: Path = SETTINGS_FILE) -> None:
+    """Speichert Einstellungen als JSON."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "default_input_dir": settings.default_input_dir,
+        "default_output_dir": settings.default_output_dir,
+        "nvencc_options_file": settings.nvencc_options_file,
+    }
+    path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
 
 
 @dataclass
@@ -103,9 +143,6 @@ def default_pipeline_steps() -> List[PipelineStep]:
             enabled=False,
             use_previous_output=True,
             params={
-                "codec": "hevc",
-                "quality_preset": "hq",
-                "cqp_or_qvbr": "20",
                 "extra_args": "",
                 "pass_dv_rpu": True,
                 "pass_hdr10plus": True,
@@ -136,4 +173,3 @@ def default_pipeline_steps() -> List[PipelineStep]:
             },
         ),
     ]
-

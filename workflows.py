@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Callable, Dict, List, Optional
 
 from analyzer import VideoItem
-from config import PipelineStep, TempSettings, format_bytes, get_free_space_bytes
+from config import AppSettings, PipelineStep, TempSettings, format_bytes, get_free_space_bytes
 
 LogFn = Callable[[str], None]
 ProgressFn = Callable[[str, int], None]
@@ -25,6 +25,7 @@ class PipelineContext:
     temp_settings: TempSettings
     log: LogFn
     progress: ProgressFn
+    app_settings: AppSettings = field(default_factory=AppSettings)
 
     # Aktuelle Artefakte (werden beim Durchlaufen der Kette aktualisiert)
     current_video_file: Path = field(init=False)
@@ -116,7 +117,12 @@ def run_extract_metadata(ctx: PipelineContext, step: PipelineStep) -> None:
         raise WorkflowError("Bei 'Metadaten extrahieren' muss mindestens DV oder HDR10+ aktiv sein.")
 
     src = ctx.current_video_file if step.use_previous_output else ctx.item.path
-    out_dir = Path(out_dir_str) if out_dir_str else src.parent
+    if out_dir_str:
+        out_dir = Path(out_dir_str)
+    elif ctx.app_settings.default_output_dir.strip():
+        out_dir = Path(ctx.app_settings.default_output_dir.strip())
+    else:
+        out_dir = src.parent
     out_dir.mkdir(parents=True, exist_ok=True)
 
     raw_hevc = _ensure_raw_hevc(ctx, src)
@@ -144,39 +150,45 @@ def run_extract_metadata(ctx: PipelineContext, step: PipelineStep) -> None:
 
 
 def run_nvenc_encode(ctx: PipelineContext, step: PipelineStep) -> None:
-    """Schritt 2: Videospur mit NVEncC transcodieren."""
+    """Schritt 2: Videospur mit NVEncC transcodieren (gesteuert über Option File)."""
     nvencc = _require_tool(ctx.tools, "nvencc")
     params = step.params
     src = ctx.current_video_file if step.use_previous_output else ctx.item.path
 
-    codec = str(params.get("codec", "hevc"))
-    preset = str(params.get("quality_preset", "hq"))
-    qvbr = str(params.get("cqp_or_qvbr", "20")).strip() or "20"
     suffix = str(params.get("output_suffix", "_nvenc")).strip() or "_nvenc"
     extra_args = str(params.get("extra_args", "")).strip()
     pass_dv = bool(params.get("pass_dv_rpu", True))
     pass_h10p = bool(params.get("pass_hdr10plus", True))
 
-    out_mkv = src.parent / f"{src.stem}{suffix}.mkv"
+    out_dir_str = ctx.app_settings.default_output_dir.strip()
+    out_dir = Path(out_dir_str) if out_dir_str else src.parent
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out_mkv = out_dir / f"{src.stem}{suffix}.mkv"
+
     cmd = [
         nvencc,
         "-i", str(src),
-        "--codec", codec,
-        "--preset", preset,
-        "--qvbr", qvbr,
         "--audio-copy",
         "--sub-copy",
         "--chapter-copy",
     ]
+
+    opts_file_str = ctx.app_settings.nvencc_options_file.strip()
+    if opts_file_str:
+        opts_path = Path(opts_file_str)
+        if not opts_path.exists():
+            raise WorkflowError(f"NVEncC Option File nicht gefunden: {opts_path}")
+        cmd.extend(["--option-file", str(opts_path)])
+
     if pass_dv and ctx.rpu_bin and ctx.rpu_bin.exists():
-        cmd.extend(["--dhdr10-info" if False else "--dolby-vision-rpu", str(ctx.rpu_bin)])
+        cmd.extend(["--dolby-vision-rpu", str(ctx.rpu_bin)])
     if pass_h10p and ctx.hdr10plus_json and ctx.hdr10plus_json.exists():
         cmd.extend(["--dhdr10-info", str(ctx.hdr10plus_json)])
     if extra_args:
         cmd.extend(extra_args.split())
     cmd.extend(["-o", str(out_mkv)])
 
-    ctx.log(f"Starte NVEncC-Transcode → {out_mkv.name}")
+    ctx.log(f"Starte NVEncC-Transcode → {out_mkv}")
     _run_cmd(cmd, ctx.log)
     ctx.current_video_file = out_mkv
     ctx.output_mkv = out_mkv
@@ -217,19 +229,28 @@ def run_inject_metadata(ctx: PipelineContext, step: PipelineStep) -> None:
         hdr10plus_tool = _require_tool(ctx.tools, "hdr10plus_tool")
         h10p_hevc = ctx.workdir / f"{target_src.stem}.h10p.hevc"
         ctx.log(f"Injiziere HDR10+ JSON → {h10p_hevc.name}")
-        _run_cmd([hdr10plus_tool, "inject", "-i", str(work_hevc), "-j", str(json_file), "-o", str(h10p_hevc)], ctx.log)
+        _run_cmd(
+            [hdr10plus_tool, "inject", "-i", str(work_hevc), "-j", str(json_file), "-o", str(h10p_hevc)],
+            ctx.log,
+        )
         work_hevc = h10p_hevc
 
     if inject_dv and rpu_file:
         dovi_tool = _require_tool(ctx.tools, "dovi_tool")
         dv_hevc = ctx.workdir / f"{target_src.stem}.dv.hevc"
         ctx.log(f"Injiziere DV-RPU → {dv_hevc.name}")
-        _run_cmd([dovi_tool, "inject-rpu", "-i", str(work_hevc), "--rpu-in", str(rpu_file), "-o", str(dv_hevc)], ctx.log)
+        _run_cmd(
+            [dovi_tool, "inject-rpu", "-i", str(work_hevc), "--rpu-in", str(rpu_file), "-o", str(dv_hevc)],
+            ctx.log,
+        )
         work_hevc = dv_hevc
 
     if remux_to_mkv:
         mkvmerge = _require_tool(ctx.tools, "mkvmerge")
-        out_mkv = target_src.parent / f"{target_src.stem}_injected.mkv"
+        out_dir_str = ctx.app_settings.default_output_dir.strip()
+        out_dir = Path(out_dir_str) if out_dir_str else target_src.parent
+        out_dir.mkdir(parents=True, exist_ok=True)
+        out_mkv = out_dir / f"{target_src.stem}_injected.mkv"
         ctx.log(f"Muxe neuen Videostream mit Original-Spuren → {out_mkv.name}")
         cmd = [
             mkvmerge,
@@ -267,12 +288,18 @@ def run_hdr10plus_to_dv_existing(ctx: PipelineContext, step: PipelineStep) -> No
 
     rpu_out = ctx.workdir / f"{target_file.stem}.dv81.RPU.bin"
     ctx.log("Konvertiere HDR10+ JSON → Dolby Vision Profil 8.1 RPU ...")
-    _run_cmd([dovi_tool, "generate", "-j", str(json_out), "--hdr10plus-json", str(json_out), "-o", str(rpu_out)], ctx.log)
+    _run_cmd(
+        [dovi_tool, "generate", "-j", str(json_out), "--hdr10plus-json", str(json_out), "-o", str(rpu_out)],
+        ctx.log,
+    )
     ctx.rpu_bin = rpu_out
 
     dv_hevc = ctx.workdir / f"{target_file.stem}.dv81.hevc"
     ctx.log("Injiziere erzeugte DV 8.1 RPU in HEVC-Stream ...")
-    _run_cmd([dovi_tool, "inject-rpu", "-i", str(raw_hevc), "--rpu-in", str(rpu_out), "-o", str(dv_hevc)], ctx.log)
+    _run_cmd(
+        [dovi_tool, "inject-rpu", "-i", str(raw_hevc), "--rpu-in", str(rpu_out), "-o", str(dv_hevc)],
+        ctx.log,
+    )
 
     temp_mkv = ctx.workdir / f"{target_file.stem}.dv81.tmp.mkv"
     ctx.log(f"Muxe Ergebnis in {temp_mkv.name} ...")
@@ -305,6 +332,7 @@ def execute_pipeline(
     temp_settings: TempSettings,
     log: LogFn,
     progress: ProgressFn,
+    app_settings: Optional[AppSettings] = None,
 ) -> Path:
     """Führt alle aktivierten Pipeline-Schritte nacheinander für ein VideoItem aus."""
     active_steps = [s for s in steps if s.enabled]
@@ -319,6 +347,7 @@ def execute_pipeline(
         temp_settings=temp_settings,
         log=log,
         progress=progress,
+        app_settings=app_settings or AppSettings(),
     )
 
     try:
@@ -338,4 +367,3 @@ def execute_pipeline(
         if not temp_settings.keep_temp_on_error and workdir.exists():
             shutil.rmtree(workdir, ignore_errors=True)
         raise
-
