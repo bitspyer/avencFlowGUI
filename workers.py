@@ -1,4 +1,4 @@
-"""QThread-Worker für asynchrone Analyse und Pipeline-Ausführung."""
+"""QThread-Worker für asynchrone Analyse und Einzel-Workflow-Ausführung."""
 
 from __future__ import annotations
 
@@ -8,8 +8,8 @@ from typing import Dict, List, Optional
 from PySide6.QtCore import QThread, Signal
 
 from analyzer import VideoItem, analyze_file
-from config import AppSettings, PipelineStep, TempSettings
-from workflows import execute_pipeline
+from config import AppSettings, TempSettings
+from workflows import execute_workflow
 
 
 class AnalyzeWorker(QThread):
@@ -28,7 +28,7 @@ class AnalyzeWorker(QThread):
         self.finished_all.emit()
 
 
-class PipelineWorker(QThread):
+class WorkflowWorker(QThread):
     log_line = Signal(str)
     item_progress = Signal(int, str, int)   # row, status_text, percent
     item_finished = Signal(int, bool, str)  # row, ok, message
@@ -37,25 +37,28 @@ class PipelineWorker(QThread):
     def __init__(
         self,
         jobs: List[tuple[int, VideoItem]],
-        steps: List[PipelineStep],
+        mode: str,
+        params: Dict[str, object],
         tools: Dict[str, Optional[str]],
         temp_settings: TempSettings,
         app_settings: Optional[AppSettings] = None,
     ) -> None:
         super().__init__()
         self.jobs = jobs
-        self.steps = steps
+        self.mode = mode
+        self.params = params
         self.tools = tools
         self.temp_settings = temp_settings
         self.app_settings = app_settings or AppSettings()
 
     def run(self) -> None:
         for row, item in self.jobs:
-            self.log_line.emit(f"\n=== Starte Pipeline für: {item.path.name} ===")
+            self.log_line.emit(f"\n=== Starte '{self.mode}' für: {item.path.name} ===")
             try:
-                out_path = execute_pipeline(
+                out_path = execute_workflow(
                     item=item,
-                    steps=self.steps,
+                    mode=self.mode,
+                    params=self.params,
                     tools=self.tools,
                     temp_settings=self.temp_settings,
                     log=self.log_line.emit,

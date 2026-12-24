@@ -1,4 +1,4 @@
-"""Reine UI-Definition (View) für VidFlow – getrennt von Logik und Workern."""
+"""Reine UI-Definition (View) für VidFlow – ohne Pipeline-Verkettung."""
 
 from __future__ import annotations
 
@@ -13,7 +13,6 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QLineEdit,
-    QListWidget,
     QMainWindow,
     QPlainTextEdit,
     QProgressBar,
@@ -27,10 +26,10 @@ from PySide6.QtWidgets import (
 
 
 class Ui_VidFlowWindow:
-    """Baut das komplette VidFlow-Layout inklusive Pipeline-Builder und Diagnose-Karte auf."""
+    """Baut das VidFlow-Layout mit Workflow-Auswahl und Diagnose-Karte auf."""
 
     def setup_ui(self, win: QMainWindow) -> None:
-        win.setWindowTitle("VidFlow – Modulare HDR10 / HDR10+ / Dolby Vision Pipeline")
+        win.setWindowTitle("VidFlow – HDR10 / HDR10+ / Dolby Vision Workflows")
         win.resize(1320, 860)
 
         root = QWidget()
@@ -47,7 +46,7 @@ class Ui_VidFlowWindow:
 
         title_lbl = QLabel("VidFlow")
         title_lbl.setObjectName("AppTitle")
-        sub_lbl = QLabel("HDR10 · HDR10+ · Dolby Vision Pipeline")
+        sub_lbl = QLabel("HDR10 · HDR10+ · Dolby Vision")
         sub_lbl.setStyleSheet("color: #8b949e; margin-left: 6px;")
 
         self.btn_add_files = QPushButton("+ Dateien hinzufügen…")
@@ -115,52 +114,33 @@ class Ui_VidFlowWindow:
 
         vsplit.addWidget(top_widget)
 
-        # Unterer Bereich: links Pipeline-Kette, rechts Optionen & Temp
-        bottom_split = QSplitter(Qt.Orientation.Horizontal)
-        vsplit.addWidget(bottom_split)
+        # Unterer Bereich: Workflow-Auswahl + Optionen + Temp + Start
+        workflow_container = QWidget()
+        wf_layout = QVBoxLayout(workflow_container)
+        wf_layout.setContentsMargins(0, 0, 0, 0)
+        wf_layout.setSpacing(8)
 
-        pipe_box = QGroupBox("Workflow-Pipeline (einzeln oder verbunden)")
-        pipe_layout = QVBoxLayout(pipe_box)
-
-        self.step_list = QListWidget()
-        pipe_layout.addWidget(self.step_list)
-
-        order_row = QHBoxLayout()
-        self.btn_up = QPushButton("↑ Hoch")
-        self.btn_down = QPushButton("↓ Runter")
-        order_row.addWidget(self.btn_up)
-        order_row.addWidget(self.btn_down)
-        pipe_layout.addLayout(order_row)
-
-        self.cmb_preset = QComboBox()
-        self.cmb_preset.addItems([
-            "Preset wählen…",
-            "Nur Extrahieren (DV / HDR10+)",
-            "Nur NVEncC-Transcode",
-            "Nur Injizieren (DV / HDR10+)",
-            "HDR10+ → DV in bestehende Datei",
-            "Kette: Extract → NVEncC → Inject",
+        mode_row = QHBoxLayout()
+        mode_lbl = QLabel("Workflow:")
+        mode_lbl.setStyleSheet("font-weight: 600; color: #f0f6fc;")
+        self.cmb_workflow = QComboBox()
+        self.cmb_workflow.addItems([
+            "1. Metadaten extrahieren (DV / HDR10+)",
+            "2. Transcodieren (NVEncC)",
+            "3. Metadaten injizieren (DV / HDR10+)",
+            "4. HDR10+ → DV in bestehende Datei",
         ])
-        pipe_layout.addWidget(self.cmb_preset)
-
-        bottom_split.addWidget(pipe_box)
-
-        # Rechte Seite: Optionen
-        right_panel = QWidget()
-        right_layout = QVBoxLayout(right_panel)
-        right_layout.setContentsMargins(6, 0, 0, 0)
-
-        self.chk_use_prev = QCheckBox(
-            "Ausgabe des vorherigen Schritts als Input nutzen (Chain-Modus)"
-        )
-        right_layout.addWidget(self.chk_use_prev)
+        self.cmb_workflow.setCurrentIndex(1)
+        mode_row.addWidget(mode_lbl)
+        mode_row.addWidget(self.cmb_workflow, 1)
+        wf_layout.addLayout(mode_row)
 
         self.options_stack = QStackedWidget()
         self._build_extract_panel()
         self._build_nvenc_panel()
         self._build_inject_panel()
         self._build_h10p_existing_panel()
-        right_layout.addWidget(self.options_stack)
+        wf_layout.addWidget(self.options_stack)
 
         temp_box = QGroupBox("TEMP-Dateien & Speicherplatzprüfung")
         temp_form = QHBoxLayout(temp_box)
@@ -172,20 +152,19 @@ class Ui_VidFlowWindow:
         temp_form.addWidget(self.cmb_temp_mode)
         temp_form.addWidget(self.chk_keep_temp_err)
         temp_form.addStretch()
-        right_layout.addWidget(temp_box)
+        wf_layout.addWidget(temp_box)
 
         run_row = QHBoxLayout()
         self.progress = QProgressBar()
         self.progress.setValue(0)
-        self.btn_run = QPushButton("▶ Pipeline starten")
+        self.btn_run = QPushButton("▶ Workflow starten")
         self.btn_run.setObjectName("PrimaryBtn")
         self.btn_run.setMinimumHeight(36)
         run_row.addWidget(self.progress, 1)
         run_row.addWidget(self.btn_run)
-        right_layout.addLayout(run_row)
+        wf_layout.addLayout(run_row)
 
-        bottom_split.addWidget(right_panel)
-        bottom_split.setSizes([380, 900])
+        vsplit.addWidget(workflow_container)
 
         # Log-Fenster
         self.log_view = QPlainTextEdit()
@@ -208,7 +187,7 @@ class Ui_VidFlowWindow:
         self.ext_crop_val = QLineEdit("0")
         self.ext_crop_val.setPlaceholderText("z. B. 0 oder top:bottom:left:right")
         self.ext_out_dir = QLineEdit()
-        self.ext_out_dir.setPlaceholderText("Leer = neben Quelldatei")
+        self.ext_out_dir.setPlaceholderText("Leer = Default Output-Verzeichnis / neben Quelldatei")
         form.addRow(self.ext_dv)
         form.addRow(self.ext_h10p)
         form.addRow("DV-Profilwandlung:", self.ext_dv_mode)
@@ -224,15 +203,15 @@ class Ui_VidFlowWindow:
         self.nv_suffix = QLineEdit("_nvenc")
         self.nv_extra = QLineEdit()
         self.nv_extra.setPlaceholderText("Optionale Zusatz-Flags für NVEncC")
-        self.nv_pass_dv = QCheckBox("Vorherige DV-RPU aus Pipeline übergeben")
-        self.nv_pass_dv.setChecked(True)
-        self.nv_pass_h10p = QCheckBox("Vorheriges HDR10+ JSON aus Pipeline übergeben")
-        self.nv_pass_h10p.setChecked(True)
+        self.nv_rpu_path = QLineEdit()
+        self.nv_rpu_path.setPlaceholderText("Optional: DV-RPU (.bin) beim Encodieren übergeben")
+        self.nv_h10p_path = QLineEdit()
+        self.nv_h10p_path.setPlaceholderText("Optional: HDR10+ JSON beim Encodieren übergeben")
         form.addRow("Profil / Flags:", self.nv_opt_hint)
         form.addRow("Ausgabe-Suffix:", self.nv_suffix)
         form.addRow("Extra-Args:", self.nv_extra)
-        form.addRow(self.nv_pass_dv)
-        form.addRow(self.nv_pass_h10p)
+        form.addRow("DV-RPU (.bin):", self.nv_rpu_path)
+        form.addRow("HDR10+ JSON:", self.nv_h10p_path)
         self.options_stack.addWidget(box)
 
     def _build_inject_panel(self) -> None:
@@ -242,11 +221,11 @@ class Ui_VidFlowWindow:
         self.inj_dv.setChecked(True)
         self.inj_h10p = QCheckBox("HDR10+ JSON injizieren")
         self.inj_rpu_path = QLineEdit()
-        self.inj_rpu_path.setPlaceholderText("Leer = RPU aus vorherigem Schritt nutzen")
+        self.inj_rpu_path.setPlaceholderText("Pfad zur RPU-Datei (.bin)")
         self.inj_json_path = QLineEdit()
-        self.inj_json_path.setPlaceholderText("Leer = JSON aus vorherigem Schritt nutzen")
+        self.inj_json_path.setPlaceholderText("Pfad zur HDR10+ JSON-Datei")
         self.inj_target_path = QLineEdit()
-        self.inj_target_path.setPlaceholderText("Leer = Quelldatei bzw. vorherige Ausgabe")
+        self.inj_target_path.setPlaceholderText("Leer = Datei aus der Warteschlange")
         self.inj_remux = QCheckBox("Direkt in MKV mit Original-Spuren muxen")
         self.inj_remux.setChecked(True)
         form.addRow(self.inj_dv)
@@ -261,7 +240,7 @@ class Ui_VidFlowWindow:
         box = QGroupBox("Optionen: HDR10+ → DV in bestehende Datei")
         form = QFormLayout(box)
         self.h10p_target = QLineEdit()
-        self.h10p_target.setPlaceholderText("Leer = aktuelle Datei in der Warteschlange")
+        self.h10p_target.setPlaceholderText("Leer = Datei aus der Warteschlange")
         self.h10p_backup = QCheckBox("Sicherheitskopie (.bak) vor Überschreiben anlegen")
         self.h10p_backup.setChecked(True)
         form.addRow("Bestehende Zieldatei:", self.h10p_target)

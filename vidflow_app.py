@@ -1,4 +1,4 @@
-"""VidFlow – Controller (verbindet UI, Analyse und Pipeline-Worker)."""
+"""VidFlow – Controller (verbindet UI, Analyse und Einzel-Workflow-Worker)."""
 
 from __future__ import annotations
 
@@ -13,7 +13,6 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QHBoxLayout,
     QLabel,
-    QListWidgetItem,
     QMainWindow,
     QMessageBox,
     QTableWidgetItem,
@@ -23,11 +22,8 @@ from PySide6.QtWidgets import (
 from analyzer import VideoItem
 from config import (
     REQUIRED_TOOLS,
-    STEP_LABELS,
     AppSettings,
-    PipelineStep,
     TempSettings,
-    default_pipeline_steps,
     find_tools,
     format_bytes,
     load_app_settings,
@@ -36,9 +32,16 @@ from config import (
 from settings_dialog import SettingsDialog
 from ui_main import Ui_VidFlowWindow
 from ui_theme import DARK_QSS, make_badge
-from workers import AnalyzeWorker, PipelineWorker
+from workers import AnalyzeWorker, WorkflowWorker
 
 SUPPORTED_EXTENSIONS = {".mkv", ".mp4", ".hevc", ".h265", ".m2ts", ".ts", ".mov"}
+
+WORKFLOW_ORDER = (
+    "extract_metadata",
+    "nvenc_encode",
+    "inject_metadata",
+    "hdr10plus_to_dv_existing",
+)
 
 
 class VidFlowWindow(QMainWindow):
@@ -51,14 +54,13 @@ class VidFlowWindow(QMainWindow):
         self.tools: Dict[str, Optional[str]] = find_tools()
         self.items: List[VideoItem] = []
         self._known_paths: set[Path] = set()
-        self.steps: List[PipelineStep] = default_pipeline_steps()
         self._analyze_workers: List[AnalyzeWorker] = []
-        self.pipeline_worker: Optional[PipelineWorker] = None
+        self.workflow_worker: Optional[WorkflowWorker] = None
 
         self._connect_signals()
         self._setup_drag_and_drop()
-        self._refresh_step_list()
         self._refresh_tool_status()
+        self.ui.options_stack.setCurrentIndex(self.ui.cmb_workflow.currentIndex())
 
     def _connect_signals(self) -> None:
         u = self.ui
@@ -67,13 +69,8 @@ class VidFlowWindow(QMainWindow):
         u.btn_clear.clicked.connect(self._on_clear_items)
         u.btn_settings.clicked.connect(self._on_open_settings)
         u.table.currentCellChanged.connect(self._on_table_row_changed)
-        u.step_list.currentRowChanged.connect(self._on_step_selected)
-        u.step_list.itemChanged.connect(self._on_step_check_changed)
-        u.btn_up.clicked.connect(lambda: self._move_step(-1))
-        u.btn_down.clicked.connect(lambda: self._move_step(1))
-        u.cmb_preset.currentIndexChanged.connect(self._on_preset_changed)
-        u.chk_use_prev.toggled.connect(self._on_use_prev_toggled)
-        u.btn_run.clicked.connect(self._on_start_pipeline)
+        u.cmb_workflow.currentIndexChanged.connect(u.options_stack.setCurrentIndex)
+        u.btn_run.clicked.connect(self._on_start_workflow)
 
         QShortcut(
             QKeySequence(Qt.Key.Key_Delete),
@@ -222,7 +219,7 @@ class VidFlowWindow(QMainWindow):
             rl.addWidget(right, 1)
             layout.addWidget(row_w)
 
-    # ---- Hilfsmethoden & Synchronisation ----
+    # ---- Hilfsmethoden ----
 
     def _refresh_tool_status(self) -> None:
         total = len(REQUIRED_TOOLS)
@@ -254,108 +251,40 @@ class VidFlowWindow(QMainWindow):
             tooltip_parts.extend(missing_lines)
         lbl.setToolTip("\n".join(tooltip_parts))
 
-    def _refresh_step_list(self) -> None:
-        sl = self.ui.step_list
-        sl.blockSignals(True)
-        sl.clear()
-        for step in self.steps:
-            it = QListWidgetItem(STEP_LABELS[step.step_id])
-            it.setFlags(
-                it.flags()
-                | Qt.ItemFlag.ItemIsUserCheckable
-                | Qt.ItemFlag.ItemIsSelectable
-                | Qt.ItemFlag.ItemIsEnabled
-            )
-            it.setCheckState(Qt.CheckState.Checked if step.enabled else Qt.CheckState.Unchecked)
-            sl.addItem(it)
-        sl.blockSignals(False)
-        if self.steps:
-            sl.setCurrentRow(0)
-
-    def _save_current_panel_to_step(self, step: PipelineStep) -> None:
+    def _collect_workflow_params(self, mode: str) -> Dict[str, object]:
         u = self.ui
-        step.use_previous_output = u.chk_use_prev.isChecked()
-        if step.step_id == "extract_metadata":
+        if mode == "extract_metadata":
             mode_map = {0: "none", 1: "2", 2: "3"}
-            step.params.update({
+            return {
                 "extract_dv": u.ext_dv.isChecked(),
                 "extract_hdr10plus": u.ext_h10p.isChecked(),
                 "dv_convert_mode": mode_map.get(u.ext_dv_mode.currentIndex(), "none"),
                 "crop_enabled": u.ext_crop_en.isChecked(),
                 "crop_value": u.ext_crop_val.text().strip(),
                 "output_dir": u.ext_out_dir.text().strip(),
-            })
-        elif step.step_id == "nvenc_encode":
-            step.params.update({
+            }
+        if mode == "nvenc_encode":
+            return {
                 "output_suffix": u.nv_suffix.text().strip(),
                 "extra_args": u.nv_extra.text().strip(),
-                "pass_dv_rpu": u.nv_pass_dv.isChecked(),
-                "pass_hdr10plus": u.nv_pass_h10p.isChecked(),
-            })
-        elif step.step_id == "inject_metadata":
-            step.params.update({
+                "rpu_path": u.nv_rpu_path.text().strip(),
+                "hdr10plus_json_path": u.nv_h10p_path.text().strip(),
+            }
+        if mode == "inject_metadata":
+            return {
                 "inject_dv": u.inj_dv.isChecked(),
                 "inject_hdr10plus": u.inj_h10p.isChecked(),
                 "rpu_path": u.inj_rpu_path.text().strip(),
                 "hdr10plus_json_path": u.inj_json_path.text().strip(),
                 "target_video_path": u.inj_target_path.text().strip(),
                 "remux_to_mkv": u.inj_remux.isChecked(),
-            })
-        elif step.step_id == "hdr10plus_to_dv_existing":
-            step.params.update({
+            }
+        if mode == "hdr10plus_to_dv_existing":
+            return {
                 "target_existing_file": u.h10p_target.text().strip(),
                 "create_backup": u.h10p_backup.isChecked(),
-            })
-
-    def _on_step_selected(self, row: int) -> None:
-        if row < 0 or row >= len(self.steps):
-            return
-        step = self.steps[row]
-        self.ui.chk_use_prev.blockSignals(True)
-        self.ui.chk_use_prev.setChecked(step.use_previous_output)
-        self.ui.chk_use_prev.blockSignals(False)
-
-        index_map = {
-            "extract_metadata": 0,
-            "nvenc_encode": 1,
-            "inject_metadata": 2,
-            "hdr10plus_to_dv_existing": 3,
-        }
-        self.ui.options_stack.setCurrentIndex(index_map[step.step_id])
-
-    def _on_step_check_changed(self, item: QListWidgetItem) -> None:
-        row = self.ui.step_list.row(item)
-        if 0 <= row < len(self.steps):
-            self.steps[row].enabled = item.checkState() == Qt.CheckState.Checked
-
-    def _on_use_prev_toggled(self, checked: bool) -> None:
-        row = self.ui.step_list.currentRow()
-        if 0 <= row < len(self.steps):
-            self.steps[row].use_previous_output = checked
-
-    def _move_step(self, delta: int) -> None:
-        row = self.ui.step_list.currentRow()
-        new_row = row + delta
-        if row < 0 or new_row < 0 or new_row >= len(self.steps):
-            return
-        self.steps[row], self.steps[new_row] = self.steps[new_row], self.steps[row]
-        self._refresh_step_list()
-        self.ui.step_list.setCurrentRow(new_row)
-
-    def _on_preset_changed(self, idx: int) -> None:
-        if idx == 0:
-            return
-        active_map = {
-            1: {"extract_metadata"},
-            2: {"nvenc_encode"},
-            3: {"inject_metadata"},
-            4: {"hdr10plus_to_dv_existing"},
-            5: {"extract_metadata", "nvenc_encode", "inject_metadata"},
-        }
-        wanted = active_map.get(idx, set())
-        for s in self.steps:
-            s.enabled = s.step_id in wanted
-        self._refresh_step_list()
+            }
+        return {}
 
     def _on_add_files(self) -> None:
         start_dir = self.app_settings.default_input_dir
@@ -407,18 +336,9 @@ class VidFlowWindow(QMainWindow):
         self.ui.table.setRowCount(0)
         self._on_table_row_changed(-1)
 
-    def _on_start_pipeline(self) -> None:
-        cur_row = self.ui.step_list.currentRow()
-        if 0 <= cur_row < len(self.steps):
-            self._save_current_panel_to_step(self.steps[cur_row])
-
-        if not any(s.enabled for s in self.steps):
-            QMessageBox.warning(
-                self,
-                "Kein Workflow aktiv",
-                "Bitte mindestens einen Baustein in der Pipeline aktivieren.",
-            )
-            return
+    def _on_start_workflow(self) -> None:
+        mode = WORKFLOW_ORDER[self.ui.cmb_workflow.currentIndex()]
+        params = self._collect_workflow_params(mode)
 
         jobs: List[tuple[int, VideoItem]] = []
         for row, item in enumerate(self.items):
@@ -441,18 +361,19 @@ class VidFlowWindow(QMainWindow):
 
         self.ui.btn_run.setEnabled(False)
         self.ui.progress.setValue(0)
-        self.pipeline_worker = PipelineWorker(
-            jobs,
-            self.steps,
-            self.tools,
-            temp_settings,
-            self.app_settings,
+        self.workflow_worker = WorkflowWorker(
+            jobs=jobs,
+            mode=mode,
+            params=params,
+            tools=self.tools,
+            temp_settings=temp_settings,
+            app_settings=self.app_settings,
         )
-        self.pipeline_worker.log_line.connect(self.ui.log_view.appendPlainText)
-        self.pipeline_worker.item_progress.connect(self._on_item_progress)
-        self.pipeline_worker.item_finished.connect(self._on_item_finished)
-        self.pipeline_worker.all_finished.connect(lambda: self.ui.btn_run.setEnabled(True))
-        self.pipeline_worker.start()
+        self.workflow_worker.log_line.connect(self.ui.log_view.appendPlainText)
+        self.workflow_worker.item_progress.connect(self._on_item_progress)
+        self.workflow_worker.item_finished.connect(self._on_item_finished)
+        self.workflow_worker.all_finished.connect(lambda: self.ui.btn_run.setEnabled(True))
+        self.workflow_worker.start()
 
     def _on_item_progress(self, row: int, text: str, pct: int) -> None:
         self.ui.progress.setValue(pct)
