@@ -12,6 +12,9 @@ QMainWindow, QWidget {
     font-family: "Segoe UI", "Inter", "Noto Sans", sans-serif;
     font-size: 13px;
 }
+QLabel, QCheckBox, QRadioButton {
+    background-color: transparent;
+}
 QFrame#HeaderBar {
     background-color: #161b22;
     border: 1px solid #30363d;
